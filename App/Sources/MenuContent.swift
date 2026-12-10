@@ -40,6 +40,10 @@ struct MenuContent: View {
 
         Divider()
 
+        if model.settings.customPosition != nil {
+            Button("Reset Caption Position") { model.resetOverlayPosition() }
+        }
+
         Button("Settings…") {
             NSApplication.shared.activate()
             openSettings()

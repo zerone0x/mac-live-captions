@@ -49,6 +49,13 @@ public enum OverlayPosition: String, Sendable, Hashable, CaseIterable, Codable {
         case .bottom: "Bottom of the screen"
         }
     }
+
+    public var shortTitle: String {
+        switch self {
+        case .top: "Top"
+        case .bottom: "Bottom"
+        }
+    }
 }
 
 /// User settings. Stored as preferences (`UserDefaults`) by the app; no
@@ -56,16 +63,21 @@ public enum OverlayPosition: String, Sendable, Hashable, CaseIterable, Codable {
 public struct CaptionSettings: Sendable, Hashable {
     public var fontSize: CaptionFontSize
     public var position: OverlayPosition
+    /// Custom centre point in global screen coordinates when the user dragged
+    /// the overlay away from the preset `position`.
+    public var customPosition: OverlayPoint?
     /// Best effort only (docs/DECISIONS.md, 0009).
     public var hideFromScreenSharing: Bool
 
     public init(
         fontSize: CaptionFontSize = .default,
         position: OverlayPosition = .default,
+        customPosition: OverlayPoint? = nil,
         hideFromScreenSharing: Bool = false
     ) {
         self.fontSize = fontSize
         self.position = position
+        self.customPosition = customPosition
         self.hideFromScreenSharing = hideFromScreenSharing
     }
 
@@ -73,16 +85,31 @@ public struct CaptionSettings: Sendable, Hashable {
     public enum Key {
         public static let fontSize = "captionFontSize"
         public static let position = "overlayPosition"
+        public static let customPositionX = "overlayCustomPositionX"
+        public static let customPositionY = "overlayCustomPositionY"
         public static let hideFromScreenSharing = "hideOverlayFromScreenSharing"
         public static let hasCompletedOnboarding = "hasCompletedOnboarding"
     }
 
     /// Reads settings from stored preference values; unknown or missing
     /// values fall back to the defaults.
-    public init(fontSize: String?, position: String?, hideFromScreenSharing: Bool) {
+    public init(
+        fontSize: String?,
+        position: String?,
+        customPositionX: Double? = nil,
+        customPositionY: Double? = nil,
+        hideFromScreenSharing: Bool
+    ) {
+        let customPosition: OverlayPoint?
+        if let x = customPositionX, let y = customPositionY, x.isFinite, y.isFinite {
+            customPosition = OverlayPoint(x: x, y: y)
+        } else {
+            customPosition = nil
+        }
         self.init(
             fontSize: fontSize.flatMap(CaptionFontSize.init(rawValue:)) ?? .default,
             position: position.flatMap(OverlayPosition.init(rawValue:)) ?? .default,
+            customPosition: customPosition,
             hideFromScreenSharing: hideFromScreenSharing
         )
     }

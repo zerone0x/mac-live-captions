@@ -48,6 +48,15 @@ final class AppModel {
     var settings: CaptionSettings {
         didSet {
             guard settings != oldValue else { return }
+            // Picking a preset position in Settings clears any dragged custom
+            // position so the overlay snaps right to the chosen preset.
+            if settings.position != oldValue.position,
+                settings.customPosition != nil,
+                settings.customPosition == oldValue.customPosition
+            {
+                settings.customPosition = nil
+                return
+            }
             store(settings)
             apply(settings)
         }
@@ -81,11 +90,33 @@ final class AppModel {
         let settings = CaptionSettings(
             fontSize: defaults.string(forKey: CaptionSettings.Key.fontSize),
             position: defaults.string(forKey: CaptionSettings.Key.position),
+            customPositionX: defaults.object(forKey: CaptionSettings.Key.customPositionX) as? Double,
+            customPositionY: defaults.object(forKey: CaptionSettings.Key.customPositionY) as? Double,
             hideFromScreenSharing: defaults.bool(forKey: CaptionSettings.Key.hideFromScreenSharing)
         )
         self.settings = settings
         hasCompletedOnboarding = defaults.bool(forKey: CaptionSettings.Key.hasCompletedOnboarding)
         apply(settings)
+
+        overlay.onDragCommitted = { [weak self] result in
+            guard let self else { return }
+            var next = self.settings
+            switch result {
+            case .snappedToNotch:
+                next.position = .top
+                next.customPosition = nil
+            case .custom(let center):
+                next.customPosition = center
+            }
+            self.settings = next
+        }
+        overlay.onPresetSelected = { [weak self] preset in
+            guard let self else { return }
+            var next = self.settings
+            next.position = preset
+            next.customPosition = nil
+            self.settings = next
+        }
 
         hotKey = GlobalHotKey { [weak self] in self?.toggleCaptions() }
 
@@ -372,16 +403,28 @@ final class AppModel {
 
     // MARK: Settings
 
+    func resetOverlayPosition() {
+        settings.customPosition = nil
+    }
+
     private func store(_ settings: CaptionSettings) {
         let defaults = UserDefaults.standard
         defaults.set(settings.fontSize.rawValue, forKey: CaptionSettings.Key.fontSize)
         defaults.set(settings.position.rawValue, forKey: CaptionSettings.Key.position)
+        if let custom = settings.customPosition {
+            defaults.set(custom.x, forKey: CaptionSettings.Key.customPositionX)
+            defaults.set(custom.y, forKey: CaptionSettings.Key.customPositionY)
+        } else {
+            defaults.removeObject(forKey: CaptionSettings.Key.customPositionX)
+            defaults.removeObject(forKey: CaptionSettings.Key.customPositionY)
+        }
         defaults.set(settings.hideFromScreenSharing, forKey: CaptionSettings.Key.hideFromScreenSharing)
     }
 
     private func apply(_ settings: CaptionSettings) {
         overlay.fontSize = settings.fontSize
         overlay.position = settings.position
+        overlay.customPosition = settings.customPosition
         overlay.hidesFromScreenSharing = settings.hideFromScreenSharing
     }
 

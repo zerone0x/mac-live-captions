@@ -1,5 +1,19 @@
 import Foundation
 
+/// A point in global screen coordinates (origin at the bottom left, y grows
+/// upwards, as in AppKit).
+public struct OverlayPoint: Sendable, Hashable, Codable, CustomStringConvertible {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    public var description: String { "(\(x), \(y))" }
+}
+
 /// A rectangle in global screen coordinates (origin at the bottom left, y grows
 /// upwards, as in AppKit). Core only imports Foundation, so it has its own
 /// small type instead of `CGRect`; the app converts at the boundary.
@@ -21,6 +35,16 @@ public struct OverlayRect: Sendable, Hashable, CustomStringConvertible {
     public var midX: Double { x + width / 2 }
     public var minY: Double { y }
     public var maxY: Double { y + height }
+    public var midY: Double { y + height / 2 }
+    public var center: OverlayPoint { OverlayPoint(x: midX, y: midY) }
+
+    public func contains(_ point: OverlayPoint) -> Bool {
+        point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY
+    }
+
+    public func intersects(_ other: OverlayRect) -> Bool {
+        minX < other.maxX && maxX > other.minX && minY < other.maxY && maxY > other.minY
+    }
 
     public var description: String { "(\(x), \(y), \(width), \(height))" }
 }
@@ -147,6 +171,160 @@ public struct OverlayPlacement: Sendable, Hashable {
             style: .pill,
             frame: OverlayRect(x: x, y: top - captionHeight, width: width, height: captionHeight)
         )
+    }
+
+    /// Outcome of finishing a user drag of the overlay panel.
+    public enum DragResult: Sendable, Hashable {
+        /// The user dropped the pill onto the menu-bar screen's notch, so it
+        /// docks back into the notch at the top position.
+        case snappedToNotch
+        /// The user placed the pill at a custom centre point in global screen
+        /// coordinates.
+        case custom(OverlayPoint)
+    }
+
+    /// Places a caption block across the available displays (`screens.first` is
+    /// the menu-bar screen). When `customCenter` is set, places a floating pill
+    /// centred on it on the containing (or nearest) screen, clamped on screen
+    /// and kept clear of any physical notch.
+    public static func place(
+        captionWidth: Double,
+        captionHeight: Double,
+        screens: [ScreenGeometry],
+        position: OverlayPosition = .top,
+        customCenter: OverlayPoint? = nil
+    ) -> OverlayPlacement? {
+        guard let primary = screens.first else { return nil }
+        guard let center = customCenter else {
+            return place(captionWidth: captionWidth, captionHeight: captionHeight, on: primary, position: position)
+        }
+        let target = screen(for: center, in: screens)
+        let frame = clampedPillFrame(
+            centeredAt: center,
+            captionWidth: captionWidth,
+            captionHeight: captionHeight,
+            on: target,
+            avoidNotch: true
+        )
+        return OverlayPlacement(style: .pill, frame: frame)
+    }
+
+    /// Converts the panel's current frame (notch or pill) into a floating pill
+    /// frame that keeps the caption text at the exact same screen coordinates
+    /// when a drag begins.
+    public static func detachedPillFrame(
+        from panelFrame: OverlayRect,
+        captionWidth: Double,
+        captionHeight: Double
+    ) -> OverlayRect {
+        OverlayRect(
+            x: panelFrame.midX - captionWidth / 2,
+            y: panelFrame.minY,
+            width: captionWidth,
+            height: captionHeight
+        )
+    }
+
+    /// Computes the live frame while the user drags a detached pill by
+    /// `(deltaX, deltaY)` from `baseFrame`. On a single display the pill is
+    /// clamped inside the screen; with multiple displays the pill glides across
+    /// screen borders while its centre stays inside the nearest display.
+    public static func dragFrame(
+        startingAt baseFrame: OverlayRect,
+        deltaX: Double,
+        deltaY: Double,
+        screens: [ScreenGeometry]
+    ) -> OverlayRect {
+        let proposed = OverlayRect(
+            x: baseFrame.x + deltaX,
+            y: baseFrame.y + deltaY,
+            width: baseFrame.width,
+            height: baseFrame.height
+        )
+        guard !screens.isEmpty else { return proposed }
+        if screens.count == 1 {
+            let bounds = screens[0].frame
+            let x = clamp(proposed.x, bounds.minX, bounds.maxX - proposed.width)
+            let y = clamp(proposed.y, bounds.minY, bounds.maxY - proposed.height)
+            return OverlayRect(x: x, y: y, width: proposed.width, height: proposed.height)
+        }
+        let target = screen(for: proposed.center, in: screens)
+        let centerX = clamp(proposed.midX, target.frame.minX, target.frame.maxX)
+        let centerY = clamp(proposed.midY, target.frame.minY, target.frame.maxY)
+        return OverlayRect(
+            x: centerX - proposed.width / 2,
+            y: centerY - proposed.height / 2,
+            width: proposed.width,
+            height: proposed.height
+        )
+    }
+
+    /// Resolves where a dragged pill lands when the user releases the pointer.
+    /// Dropping onto the menu-bar screen's physical notch snaps the overlay
+    /// back to the notch; otherwise it stays as a floating pill clamped inside
+    /// the target display (and pushed below any secondary display's notch).
+    public static func commitDrag(
+        frame: OverlayRect,
+        captionWidth: Double,
+        captionHeight: Double,
+        screens: [ScreenGeometry]
+    ) -> DragResult? {
+        guard let primary = screens.first else { return nil }
+        let target = screen(for: frame.center, in: screens)
+        let clamped = clampedPillFrame(
+            centeredAt: frame.center,
+            captionWidth: captionWidth,
+            captionHeight: captionHeight,
+            on: target,
+            avoidNotch: false
+        )
+        if target == primary, let notch = target.notch, clamped.intersects(notch) {
+            return .snappedToNotch
+        }
+        let finalFrame = clampedPillFrame(
+            centeredAt: clamped.center,
+            captionWidth: captionWidth,
+            captionHeight: captionHeight,
+            on: target,
+            avoidNotch: true
+        )
+        return .custom(finalFrame.center)
+    }
+
+    private static func clampedPillFrame(
+        centeredAt center: OverlayPoint,
+        captionWidth: Double,
+        captionHeight: Double,
+        on screen: ScreenGeometry,
+        avoidNotch: Bool
+    ) -> OverlayRect {
+        let bounds = screen.frame
+        let width = min(captionWidth, bounds.width)
+        let height = min(captionHeight, bounds.height)
+        let x = clamp(center.x - width / 2, bounds.minX, bounds.maxX - width)
+        var y = clamp(center.y - height / 2, bounds.minY, bounds.maxY - height)
+        if avoidNotch, let notch = screen.notch {
+            let candidate = OverlayRect(x: x, y: y, width: width, height: height)
+            if candidate.intersects(notch) {
+                y = clamp(notch.minY - height, bounds.minY, bounds.maxY - height)
+            }
+        }
+        return OverlayRect(x: x, y: y, width: width, height: height)
+    }
+
+    private static func screen(for point: OverlayPoint, in screens: [ScreenGeometry]) -> ScreenGeometry {
+        if let containing = screens.first(where: { $0.frame.contains(point) }) {
+            return containing
+        }
+        return screens.min { lhs, rhs in
+            squaredDistance(from: point, to: lhs.frame) < squaredDistance(from: point, to: rhs.frame)
+        } ?? screens[0]
+    }
+
+    private static func squaredDistance(from point: OverlayPoint, to rect: OverlayRect) -> Double {
+        let dx = point.x - clamp(point.x, rect.minX, rect.maxX)
+        let dy = point.y - clamp(point.y, rect.minY, rect.maxY)
+        return dx * dx + dy * dy
     }
 
     private static func clamp(_ value: Double, _ low: Double, _ high: Double) -> Double {

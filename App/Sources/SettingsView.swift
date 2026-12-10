@@ -24,9 +24,18 @@ struct SettingsView: View {
                         Text(position.title)
                     }
                 }
-                Text("On displays without a notch, the top position is a pill under the menu bar.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if model.settings.customPosition != nil {
+                    LabeledContent("Custom position") {
+                        Button("Reset to \(model.settings.position.shortTitle)") {
+                            model.resetOverlayPosition()
+                        }
+                    }
+                }
+                Text(
+                    "Drag captions anywhere on screen to reposition them, or right-click to snap back. On displays without a notch, the top position is a pill under the menu bar."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Button("Preview with Demo Captions") { model.playDemo() }
                     .disabled(!model.canPlayDemo)
             }

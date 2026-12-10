@@ -121,4 +121,136 @@ struct OverlayPlacementTests {
         let implicit = OverlayPlacement.place(captionWidth: 440, captionHeight: 60, on: Self.builtIn)
         #expect(explicit == implicit)
     }
+
+    @Test("custom position places a pill centred at the dragged point")
+    func customPlacementOnPrimary() throws {
+        let center = OverlayPoint(x: 400, y: 300)
+        let placement = try #require(
+            OverlayPlacement.place(
+                captionWidth: 440,
+                captionHeight: 60,
+                screens: [Self.builtIn, Self.external],
+                position: .top,
+                customCenter: center
+            )
+        )
+        #expect(placement.style == .pill)
+        #expect(placement.frame == OverlayRect(x: 180, y: 270, width: 440, height: 60))
+    }
+
+    @Test("custom position follows onto a secondary display and falls back when unplugged")
+    func customPlacementMultiScreen() throws {
+        let onExternal = OverlayPoint(x: 2800, y: 500)
+        let externalPlacement = try #require(
+            OverlayPlacement.place(
+                captionWidth: 440,
+                captionHeight: 60,
+                screens: [Self.builtIn, Self.external],
+                customCenter: onExternal
+            )
+        )
+        #expect(externalPlacement.style == .pill)
+        #expect(externalPlacement.frame.midX == 2800)
+        #expect(externalPlacement.frame.midY == 500)
+
+        // When the external display is disconnected, the pill clamps onto the
+        // remaining display instead of disappearing off-screen.
+        let fallback = try #require(
+            OverlayPlacement.place(
+                captionWidth: 440,
+                captionHeight: 60,
+                screens: [Self.builtIn],
+                customCenter: onExternal
+            )
+        )
+        #expect(fallback.style == .pill)
+        #expect(fallback.frame.maxX == Self.builtIn.frame.maxX)
+        #expect(fallback.frame.midY == 500)
+    }
+
+    @Test("custom position stays clear of a physical notch")
+    func customPlacementAvoidsNotch() throws {
+        let overNotch = OverlayPoint(x: 756, y: 970)
+        let placement = try #require(
+            OverlayPlacement.place(
+                captionWidth: 440,
+                captionHeight: 60,
+                screens: [Self.builtIn],
+                customCenter: overNotch
+            )
+        )
+        let notch = try #require(Self.builtIn.notch)
+        #expect(placement.style == .pill)
+        #expect(!placement.frame.intersects(notch))
+        #expect(placement.frame.maxY == notch.minY)
+    }
+
+    @Test("detaching from the notch keeps the caption text in place")
+    func detachFromNotch() {
+        let notchPlacement = OverlayPlacement.place(captionWidth: 376, captionHeight: 60, on: Self.builtIn)
+        let detached = OverlayPlacement.detachedPillFrame(
+            from: notchPlacement.frame,
+            captionWidth: 376,
+            captionHeight: 60
+        )
+        #expect(detached.midX == notchPlacement.frame.midX)
+        #expect(detached.minY == notchPlacement.frame.minY)
+        #expect(detached.width == 376)
+        #expect(detached.height == 60)
+    }
+
+    @Test("live drag clamps on a single display and glides across dual displays")
+    func dragFrameBehavior() {
+        let base = OverlayRect(x: 500, y: 500, width: 440, height: 60)
+        let singleClamped = OverlayPlacement.dragFrame(
+            startingAt: base,
+            deltaX: -1000,
+            deltaY: 1000,
+            screens: [Self.builtIn]
+        )
+        #expect(singleClamped.minX == 0)
+        #expect(singleClamped.maxY == Self.builtIn.frame.maxY)
+
+        // Crossing the boundary x = 1512 from builtIn into external should not jump.
+        let acrossSeam = OverlayPlacement.dragFrame(
+            startingAt: OverlayRect(x: 1300, y: 400, width: 440, height: 60),
+            deltaX: 100,
+            deltaY: 0,
+            screens: [Self.builtIn, Self.external]
+        )
+        #expect(acrossSeam.x == 1400)
+        #expect(acrossSeam.y == 400)
+    }
+
+    @Test("releasing over the primary notch snaps back to the notch; releasing below keeps a custom pill")
+    func commitDragNotchSnapAndCustom() throws {
+        let overNotch = OverlayRect(x: 536, y: 910, width: 440, height: 60)
+        let snapped = OverlayPlacement.commitDrag(
+            frame: overNotch,
+            captionWidth: 440,
+            captionHeight: 60,
+            screens: [Self.builtIn]
+        )
+        #expect(snapped == .snappedToNotch)
+
+        let justBelowNotch = OverlayRect(x: 536, y: 880, width: 440, height: 60)
+        let custom = OverlayPlacement.commitDrag(
+            frame: justBelowNotch,
+            captionWidth: 440,
+            captionHeight: 60,
+            screens: [Self.builtIn]
+        )
+        #expect(custom == .custom(OverlayPoint(x: 756, y: 910)))
+
+        // On a secondary display that has a notch, dropping over it does not
+        // snap to the primary display's notch; it pushes the pill below the notch.
+        let onSecondaryNotch = OverlayPlacement.commitDrag(
+            frame: overNotch,
+            captionWidth: 440,
+            captionHeight: 60,
+            screens: [Self.external, Self.builtIn]
+        )
+        let notch = try #require(Self.builtIn.notch)
+        #expect(onSecondaryNotch == .custom(OverlayPoint(x: 756, y: notch.minY - 30)))
+    }
 }
